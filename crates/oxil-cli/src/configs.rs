@@ -223,11 +223,11 @@ pub fn disconnect_opencode() -> Result<Vec<String>, String> {
     let mut changed = Vec::new();
 
     if let Some(prov) = root.get_mut("provider").and_then(Value::as_object_mut)
-        && prov.remove("oxil").is_some()
+        && prov.shift_remove("oxil").is_some()
     {
         changed.push("removed provider.oxil".to_owned());
         if prov.is_empty() && backup.as_ref().and_then(|b| b.get("provider")).is_none() {
-            root.remove("provider");
+            root.shift_remove("provider");
         }
     }
 
@@ -245,7 +245,7 @@ pub fn disconnect_opencode() -> Result<Vec<String>, String> {
             root.insert("model".to_owned(), Value::String(prev.to_owned()));
             changed.push(format!("restored model={prev}"));
         } else {
-            root.remove("model");
+            root.shift_remove("model");
             changed.push("cleared oxil default model".to_owned());
         }
     }

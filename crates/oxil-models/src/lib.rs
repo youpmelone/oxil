@@ -7,6 +7,7 @@ mod media_video;
 mod mmap_file;
 mod mmap_weights;
 mod pretokenize;
+mod python_json;
 mod qwen4;
 mod row_cache;
 mod token_cache;

@@ -203,6 +203,93 @@ fn real_qwen4_tokenizer_and_chat_template_match_python_oracle_bit_exact() -> Res
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
+fn real_qwen4_tools_and_multiparams_match_python_oracle_bit_exact() -> Result<(), ModelError> {
+    let Some(model_dir_os) = std::env::var_os("OXIL_TEST_MODEL_DIR") else {
+        return Ok(());
+    };
+    let model_dir = Path::new(&model_dir_os);
+    assert!(
+        model_dir.join("tiktoken.model").is_file(),
+        "OXIL_TEST_MODEL_DIR is set to {} but tiktoken.model is missing",
+        model_dir.display()
+    );
+    let tok = Qwen4Tokenizer::load(model_dir)?;
+    let to_u32 = |ids: &[TokenId]| -> Vec<u32> { ids.iter().map(|t| t.0).collect() };
+
+    let tools: Vec<serde_json::Value> = vec![
+        serde_json::from_str(
+            r#"{"type":"function","function":{"name":"write","description":"Write a file (Café 🚀)","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"meta":{"type":"object"}},"required":["path","content"]}}}"#,
+        )?,
+        serde_json::from_str(
+            r#"{"type":"function","function":{"name":"tune","description":"Tune threshold","parameters":{"type":"object","properties":{"eps":{"type":"number","minimum":0.00001,"multipleOf":0.000001,"maximum":1e16},"tol":{"type":"number","default":0.0001}},"required":["eps"]}}}"#,
+        )?,
+    ];
+    let msgs = vec![
+        ChatMessage::text(ChatRole::System, "You are a coding assistant."),
+        ChatMessage::text(ChatRole::User, "Write a.ts with eps=0.00001"),
+        ChatMessage {
+            role: ChatRole::Assistant,
+            content: String::new(),
+            parts: Vec::new(),
+            reasoning_content: Some("Check path first.".to_owned()),
+            tool_calls: vec![ChatToolCall {
+                id: "call_1".to_owned(),
+                name: "write".to_owned(),
+                arguments: r#"{"path":"a.ts","content":"export const x = 1;","meta":{"z":0.00001,"tie":1000000000000000.25,"a":[0.000001,true,null,{},[]],"u":"Café 🚀"}}"#
+                    .to_owned(),
+            }],
+            tool_call_id: None,
+        },
+        ChatMessage {
+            role: ChatRole::Tool,
+            content: "ok".to_owned(),
+            parts: Vec::new(),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+            tool_call_id: Some("call_1".to_owned()),
+        },
+    ];
+    let got = encode_qwen4_chat_with_tools(&tok, &msgs, &tools, ReasoningEffort::High, true);
+    let expected: &[u32] = &[
+        248_045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 1496, 13, 271, 2, 13455, 271, 2523,
+        1189, 1562, 799, 466, 777, 5568, 310, 7543, 440, 279, 1156, 3134, 13, 271, 2523, 513, 3766,
+        440, 709, 31548, 2785, 361, 15449, 1419, 15449, 29, 11535, 9212, 25, 198, 27, 15449, 29,
+        198, 4754, 1267, 763, 328, 1628, 487, 328, 1628, 763, 5046, 591, 763, 328, 4775, 487, 328,
+        4532, 763, 328, 7734, 264, 999, 318, 34, 2492, 933, 10838, 248, 222, 11250, 328, 13390,
+        763, 5046, 1267, 763, 328, 1640, 487, 328, 12811, 763, 5046, 2267, 763, 5046, 1267, 763,
+        328, 889, 13933, 328, 1733, 763, 5046, 1267, 763, 328, 889, 13933, 328, 5317, 763, 5046,
+        1267, 763, 328, 1640, 8934, 2069, 328, 6081, 763, 4241, 2267, 487, 328, 1733, 1293, 72964,
+        198, 4754, 1267, 763, 328, 1628, 487, 328, 1628, 763, 5046, 591, 763, 328, 83, 2792, 487,
+        328, 4532, 763, 328, 51, 2792, 11823, 487, 328, 13390, 763, 5046, 1267, 763, 328, 1640,
+        487, 328, 12811, 763, 5046, 6902, 763, 5046, 1267, 763, 328, 3946, 487, 328, 36733, 763,
+        220, 16, 68, 12, 15, 20, 11, 328, 34493, 2056, 763, 220, 16, 68, 12, 15, 21, 11, 328,
+        37890, 763, 220, 16, 68, 10, 16, 21, 2069, 328, 19951, 763, 5046, 1267, 763, 328, 3946,
+        487, 328, 2186, 763, 220, 15, 13, 15, 15, 15, 16, 36892, 328, 6081, 763, 4241, 6902, 1293,
+        72964, 198, 510, 15449, 29, 271, 2592, 488, 4992, 310, 1562, 264, 709, 11, 958, 6681, 411,
+        3443, 25, 198, 248_058, 198, 27, 1628, 1126, 1628, 11163, 13118, 198, 27, 15704, 1126,
+        15704, 11163, 13118, 198, 90, 15704, 18509, 92, 198, 510, 15704, 29, 198, 510, 1628, 29,
+        198, 248_059, 248_046, 198, 248_045, 8678, 198, 2523, 513, 264, 10505, 17313, 13, 248_046,
+        198, 248_045, 846, 198, 7734, 264, 20633, 440, 17450, 28, 15, 13, 15, 15, 15, 15, 16,
+        248_046, 198, 248_045, 74455, 198, 248_068, 3840, 1752, 1118, 13, 248_069, 248_058, 198,
+        27, 1628, 28, 4775, 29, 198, 27, 15704, 79114, 29, 198, 64, 20633, 198, 510, 15704, 29,
+        198, 27, 15704, 28, 1733, 29, 198, 1479, 713, 830, 283, 220, 16, 26, 198, 510, 15704, 29,
+        198, 27, 15704, 28, 5317, 29, 198, 4754, 89, 763, 220, 16, 68, 12, 15, 20, 11, 328, 47103,
+        763, 220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 13, 17, 11, 328,
+        64, 763, 498, 16, 68, 12, 15, 21, 11, 804, 11, 819, 11, 15969, 2958, 1089, 328, 84, 763,
+        328, 34, 2492, 933, 10838, 248, 222, 8934, 198, 510, 15704, 29, 198, 510, 1628, 29, 198,
+        248_059, 248_046, 198, 248_045, 13766, 198, 547, 198, 248_046, 198, 248_045, 74455, 198,
+        248_068,
+    ];
+    assert_eq!(
+        to_u32(&got),
+        expected,
+        "tools+multiparams token-ID mismatch"
+    );
+    Ok(())
+}
+
+#[test]
 fn hf_tokenizer_json_and_4bit_config_match_tiktoken_bit_exact_when_present()
 -> Result<(), ModelError> {
     let Ok(hf_dir) = std::env::var("OXIL_TEST_HF_MODEL_DIR") else {

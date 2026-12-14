@@ -1,12 +1,11 @@
 //! Official `Qwen4` tool-calling protocol encoder (`encoding_qwen4.py`) and XML-ish response parser.
 
 use std::collections::HashMap;
-use std::io;
 
-use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::chat_template::{ChatMessage, ChatRole, EncodeSegment};
+use crate::python_json::to_python_json_string;
 
 const TOOL_CALL_OPEN: &str = "<tool_call>";
 const TOOL_CALL_CLOSE: &str = "</tool_call>";
@@ -141,51 +140,6 @@ fn value_as_text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => to_python_json_string(other),
     }
-}
-
-/// Formatter matching Python `json.dumps(v, ensure_ascii=False)` default separators (`", "`, `": "`).
-struct PythonJsonFormatter;
-
-impl serde_json::ser::Formatter for PythonJsonFormatter {
-    fn begin_array_value<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        if first {
-            Ok(())
-        } else {
-            writer.write_all(b", ")
-        }
-    }
-
-    fn begin_object_key<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        if first {
-            Ok(())
-        } else {
-            writer.write_all(b", ")
-        }
-    }
-
-    fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
-    where
-        W: ?Sized + io::Write,
-    {
-        writer.write_all(b": ")
-    }
-}
-
-fn to_python_json_string(value: &Value) -> String {
-    let mut buf = Vec::new();
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonJsonFormatter);
-    if value.serialize(&mut ser).is_ok()
-        && let Ok(s) = String::from_utf8(buf)
-    {
-        return s;
-    }
-    serde_json::to_string(value).unwrap_or_default()
 }
 
 /// Reorders consecutive `tool` turns to match the preceding assistant's `tool_calls` order by
@@ -347,36 +301,44 @@ mod tests {
         });
         let norm = normalize_tool_schema(&anthropic);
         assert_eq!(
-            norm,
-            Some(serde_json::json!({
-                "type": "function",
-                "function": {
-                    "name": "read_file",
-                    "description": "Reads a file",
-                    "parameters": {
-                        "type": "object",
-                        "properties": { "path": { "type": "string" } },
-                        "required": ["path"]
-                    }
-                }
-            }))
+            norm.as_ref().map(to_python_json_string).as_deref(),
+            Some(
+                r#"{"type": "function", "function": {"name": "read_file", "description": "Reads a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}"#
+            )
         );
     }
 
     #[test]
-    fn tools_block_preserves_key_order_and_python_json_spacing() {
-        let tool: Value = serde_json::from_str(
+    fn tools_block_preserves_key_order_floats_and_segment_flags() {
+        let tool1: Value = serde_json::from_str(
             r#"{"type":"function","function":{"name":"write","description":"Write a file","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}}"#,
         )
         .unwrap_or(Value::Null);
+        let tool2: Value = serde_json::from_str(
+            r#"{"type":"function","function":{"name":"tune","description":"Tune threshold","parameters":{"type":"object","properties":{"eps":{"type":"number","minimum":0.00001,"multipleOf":0.000001,"maximum":1e16}},"required":["eps"]}}}"#,
+        )
+        .unwrap_or(Value::Null);
         let mut segs = Vec::new();
-        append_tools_block_segments(&mut segs, &[tool]);
-        let schema_seg = segs.get(1).map(|s| s.text.as_str());
+        append_tools_block_segments(&mut segs, &[tool1, tool2]);
+        assert_eq!(segs.len(), 9);
+        assert!(segs[0].allow_special);
+        assert!(!segs[1].allow_special);
         assert_eq!(
-            schema_seg,
-            Some(
-                r#"{"type": "function", "function": {"name": "write", "description": "Write a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}}"#
-            )
+            segs[1].text,
+            r#"{"type": "function", "function": {"name": "write", "description": "Write a file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}}"#
+        );
+        assert!(segs[2].allow_special && segs[2].text == "\n");
+        assert!(!segs[3].allow_special);
+        assert_eq!(
+            segs[3].text,
+            r#"{"type": "function", "function": {"name": "tune", "description": "Tune threshold", "parameters": {"type": "object", "properties": {"eps": {"type": "number", "minimum": 1e-05, "multipleOf": 1e-06, "maximum": 1e+16}}, "required": ["eps"]}}}"#
+        );
+        assert!(segs[4].allow_special && segs[4].text == "\n");
+        assert!(
+            segs[5].allow_special
+                && segs[6].allow_special
+                && !segs[7].allow_special
+                && segs[8].allow_special
         );
     }
 
@@ -385,14 +347,14 @@ mod tests {
         let body = "\n<function=write>\n\
                     <parameter=path>\na.ts\n</parameter>\n\
                     <parameter=content>\nexport const x = 1;\n</parameter>\n\
-                    <parameter=meta>\n{\"z\": 1, \"a\": [1, 2]}\n</parameter>\n\
+                    <parameter=meta>\n{\"z\": 0.00001, \"a\": [0.000001, true, null, {}, []], \"u\": \"Café 🚀\"}\n</parameter>\n\
                     </function>\n";
         let parsed = parse_qwen4_tool_call_body(body, "call_1".to_owned());
         assert!(parsed.is_some(), "expected valid parsed tool call");
         if let Some(tc) = parsed {
             assert_eq!(
                 tc.arguments_json,
-                r#"{"path":"a.ts","content":"export const x = 1;","meta":{"z":1,"a":[1,2]}}"#
+                r#"{"path":"a.ts","content":"export const x = 1;","meta":{"z":0.00001,"a":[1e-6,true,null,{},[]],"u":"Café 🚀"}}"#
             );
             let mut segs = Vec::new();
             append_tool_call_segments(
@@ -410,7 +372,7 @@ mod tests {
                     "<function=write>\n\
                      <parameter=path>\na.ts\n</parameter>\n\
                      <parameter=content>\nexport const x = 1;\n</parameter>\n\
-                     <parameter=meta>\n{\"z\": 1, \"a\": [1, 2]}\n</parameter>\n\
+                     <parameter=meta>\n{\"z\": 1e-05, \"a\": [1e-06, true, null, {}, []], \"u\": \"Café 🚀\"}\n</parameter>\n\
                      </function>\n"
                 )
             );
